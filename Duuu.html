@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<title>Pinch Rectangle Drawer</title>
+<title>Hand Pinch Rectangle Drawer</title>
 
 <!-- MediaPipe Hands -->
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
@@ -27,11 +27,30 @@
     top: 15px;
     left: 15px;
     padding: 6px 12px;
-    background: rgba(0, 255, 0, 0.8);
+    background: rgba(0, 255, 0, 0.85);
     color: #000;
     font-weight: bold;
     border-radius: 6px;
     display: none;
+    z-index: 30;
+  }
+
+  /* HAND CURSOR */
+  #handCursor {
+    position: absolute;
+    width: 18px;
+    height: 18px;
+    background: rgba(0, 255, 0, 0.9);
+    border-radius: 50%;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    z-index: 25;
+    transition: box-shadow 0.1s;
+  }
+
+  #handCursor.pinch {
+    background: yellow;
+    box-shadow: 0 0 25px 10px rgba(255, 255, 0, 0.85);
   }
 </style>
 </head>
@@ -39,45 +58,48 @@
 <body>
 
 <div id="pinchIndicator">PINCH</div>
+<div id="handCursor"></div>
+
 <video id="video" autoplay playsinline></video>
 <canvas id="canvas"></canvas>
 
 <script>
-/* ===============================
+/* =========================
    BASIC SETUP
-================================ */
+========================= */
 const video = document.getElementById("video");
 const canvas = document.getElementById("canvas");
 const ctx = canvas.getContext("2d");
 const pinchIndicator = document.getElementById("pinchIndicator");
+const handCursor = document.getElementById("handCursor");
 
-canvas.width = window.innerWidth;
-canvas.height = window.innerHeight;
-
-window.addEventListener("resize", () => {
+function resize() {
   canvas.width = window.innerWidth;
   canvas.height = window.innerHeight;
-});
+}
+resize();
+window.addEventListener("resize", resize);
 
-/* ===============================
+/* =========================
    RECTANGLE STATE
-================================ */
-let rectangles = [];       // Locked rectangles
-let activeRect = null;     // Currently drawing rectangle
+========================= */
+let rectangles = [];
+let activeRect = null;
 
 let isPinching = false;
 let pinchStartTime = 0;
-const MIN_PINCH_DURATION = 150; // ms
+const MIN_PINCH_DURATION = 150;
 
-let smoothedX = 0;
-let smoothedY = 0;
-const SMOOTHING = 0.3;
+/* Smoothing */
+let smoothX = 0;
+let smoothY = 0;
+const SMOOTHING = 0.35;
 
-/* ===============================
-   HAND TRACKING
-================================ */
+/* =========================
+   MEDIAPIPE HANDS
+========================= */
 const hands = new Hands({
-  locateFile: (file) =>
+  locateFile: file =>
     `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
 });
 
@@ -90,9 +112,9 @@ hands.setOptions({
 
 hands.onResults(onResults);
 
-/* ===============================
+/* =========================
    CAMERA
-================================ */
+========================= */
 const camera = new Camera(video, {
   onFrame: async () => {
     await hands.send({ image: video });
@@ -102,72 +124,80 @@ const camera = new Camera(video, {
 });
 camera.start();
 
-/* ===============================
-   HAND RESULTS
-================================ */
+/* =========================
+   MAIN LOOP
+========================= */
 function onResults(results) {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
   // Draw locked rectangles
-  rectangles.forEach(rect => {
-    ctx.strokeStyle = "rgba(0, 255, 255, 1)";
+  rectangles.forEach(r => {
+    ctx.strokeStyle = "cyan";
     ctx.lineWidth = 3;
-    ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+    ctx.strokeRect(r.x, r.y, r.w, r.h);
   });
 
-  if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+  if (!results.multiHandLandmarks?.length) {
     endPinch();
+    handCursor.style.display = "none";
     return;
   }
 
-  const landmarks = results.multiHandLandmarks[0];
+  const lm = results.multiHandLandmarks[0];
+  const thumb = lm[4];
+  const index = lm[8];
 
-  // Thumb tip (4) & Index tip (8)
-  const thumb = landmarks[4];
-  const index = landmarks[8];
+  // Convert to pixel coordinates
+  const indexX = index.x * canvas.width;
+  const indexY = index.y * canvas.height;
+  const thumbX = thumb.x * canvas.width;
+  const thumbY = thumb.y * canvas.height;
 
-  // Convert normalized coords to canvas coords
-  const x = index.x * canvas.width;
-  const y = index.y * canvas.height;
+  // Smooth index finger movement
+  smoothX += (indexX - smoothX) * SMOOTHING;
+  smoothY += (indexY - smoothY) * SMOOTHING;
 
-  // Smooth movement to reduce jitter
-  smoothedX += (x - smoothedX) * SMOOTHING;
-  smoothedY += (y - smoothedY) * SMOOTHING;
+  // Move hand cursor
+  handCursor.style.display = "block";
+  handCursor.style.left = smoothX + "px";
+  handCursor.style.top = smoothY + "px";
 
-  // Distance between thumb & index
-  const dx = thumb.x - index.x;
-  const dy = thumb.y - index.y;
-  const distance = Math.sqrt(dx * dx + dy * dy);
+  // Draw finger line
+  ctx.strokeStyle = "lime";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(thumbX, thumbY);
+  ctx.lineTo(indexX, indexY);
+  ctx.stroke();
 
-  const PINCH_THRESHOLD = 0.04;
-  const pinchDetected = distance < PINCH_THRESHOLD;
+  // Pixel distance pinch detection (FIXED)
+  const pinchDistance = Math.hypot(indexX - thumbX, indexY - thumbY);
+  const PINCH_THRESHOLD = 45; // PERFECT for mobile
+
+  const pinchDetected = pinchDistance < PINCH_THRESHOLD;
 
   pinchIndicator.style.display = pinchDetected ? "block" : "none";
+  handCursor.classList.toggle("pinch", pinchDetected);
 
   if (pinchDetected) {
-    handlePinch(smoothedX, smoothedY);
+    handlePinch(smoothX, smoothY);
   } else {
     endPinch();
   }
 
   // Draw active rectangle preview
   if (activeRect) {
-    ctx.strokeStyle = "rgba(255, 255, 0, 0.6)";
+    ctx.strokeStyle = "rgba(255,255,0,0.7)";
     ctx.lineWidth = 2;
     ctx.setLineDash([6, 4]);
-    ctx.strokeRect(
-      activeRect.x,
-      activeRect.y,
-      activeRect.w,
-      activeRect.h
-    );
+    ctx.strokeRect(activeRect.x, activeRect.y, activeRect.w, activeRect.h);
     ctx.setLineDash([]);
   }
 }
 
-/* ===============================
+/* =========================
    PINCH LOGIC
-================================ */
+========================= */
 function handlePinch(x, y) {
   if (!isPinching) {
     isPinching = true;
@@ -183,10 +213,8 @@ function handlePinch(x, y) {
     return;
   }
 
-  // Wait minimum pinch duration
   if (performance.now() - pinchStartTime < MIN_PINCH_DURATION) return;
 
-  // Update rectangle size
   activeRect.w = x - activeRect.startX;
   activeRect.h = y - activeRect.startY;
   activeRect.x = activeRect.startX;
@@ -195,7 +223,6 @@ function handlePinch(x, y) {
 
 function endPinch() {
   if (isPinching && activeRect) {
-    // Finalize rectangle
     rectangles.push({
       x: activeRect.x,
       y: activeRect.y,
